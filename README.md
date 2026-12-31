@@ -6,27 +6,24 @@
 
 在 Windows 资源管理器里选中文件或文件夹，拖到 Codex 桌面端输入框。看到蓝色 **「只传路径」** 后松手，PathDrop 会把本地路径作为文字引用插入草稿。你可以接着输入需求，自己决定何时发送。
 
-[下载 Windows x64 版](https://github.com/baiye24/PathDrop/releases/download/v2.2.1/PathDrop-v2.2.1-windows-x64.zip) · [AI 自动安装](#ai-自动安装) · [手动安装](#手动安装) · [更新和卸载](#更新和卸载)
+[下载最新正式版](https://github.com/baiye24/PathDrop/releases/latest) · [AI 自动安装](#ai-自动安装) · [手动安装](#手动安装) · [更新和卸载](#更新和卸载)
 
 > [!IMPORTANT]
 > 如果只看到客户端的「松开即可添加」，请按 **Esc** 取消。此时 PathDrop 可能没有接管拖放，松开鼠标可能添加原始附件。首次使用建议用一个无敏感内容的文件确认效果。
 
 ## AI 自动安装
 
-把下面整段复制给能操作本机的 Codex。需要 Windows 11 x64、本地 Codex 桌面端以及支持 `codex plugin` 的 CLI。Git 安装需要本机能访问 GitHub。
+首次安装和以后更新都可以把下面这段话发给能操作本机的 Codex。每次执行时查询最新正式版，不会在后台自动升级。
 
 ```text
-请在我的 Windows 电脑上安装 https://github.com/baiye24/PathDrop 的 v2.2.1 版。
-先检查是否已装 PathDrop 或已有同名插件市场，避免重复安装、替换其他来源或覆盖已有自启副本。
-优先使用 Codex 桌面端自带的 codex.exe。按仓库 README 运行以下命令。
-codex plugin marketplace add https://github.com/baiye24/PathDrop.git --ref v2.2.1
-codex plugin add pathdrop@baiye24-pathdrop --json
-codex plugin list --marketplace baiye24-pathdrop --json
-没有 Git 时用该版本 Release 的 Windows ZIP，校验 SHA256SUMS.txt 后按 README 本地安装。
-确认版本、启用状态及安装路径，核对 bin\PathDrop.exe 的 SHA-256 和 hooks/hooks.json。
-校验通过后，如未运行，请用已安装的 PathDrop.exe --session 启动当前会话，不自动开启登录自启。
-不要代我信任 Hook，不改安全策略、代理或其他插件。告诉我如何审核 Hook、打开控制面板及确认成功接管。
+请在我的 Windows 电脑上安装或更新 PathDrop。
+仓库 https://github.com/baiye24/PathDrop
+按仓库首页说明，获取 GitHub Releases 的最新正式版，校验后安装。
+已是最新版就跳过重复安装。保留原有设置和登录自启偏好，确认实际运行的版本。
+如需我手动审核 Hook，请告诉我操作位置。
 ```
+
+**给安装助手的说明**　先检查已有插件、市场来源、正在运行的程序及登录自启副本。新装按下方手动安装步骤执行，更新请看[更新和卸载](#更新和卸载)。本次安装的插件、下载包和校验值应来自同一发布标签。校验通过后，若尚未运行，使用安装目录中的 `bin\PathDrop.exe --session` 启动。首次安装默认不添加登录自启，不代替用户信任 Hook。
 
 如果 Codex 提示审核启动命令，请在 **设置 → Hooks** 中查看 PathDrop 的 `SessionStart`，确认它只启动插件目录内的程序后自行决定是否信任。插件升级后可能再次要求审核。[官方 Hooks 说明](https://learn.chatgpt.com/docs/hooks)
 
@@ -51,10 +48,14 @@ codex plugin list --marketplace baiye24-pathdrop --json
 
 ### 方法一 · 安装 Codex 插件
 
-在 PowerShell 中运行以下命令。安装结果的 `installedPath` 指向插件目录。
+适用于 Windows 11 x64。首次安装需要 Git 和支持 `codex plugin` 的 CLI。以下 PowerShell 命令会查询 [GitHub 最新正式版](https://github.com/baiye24/PathDrop/releases/latest)，并在本次安装中固定到该发布标签。安装结果的 `installedPath` 指向插件目录。
 
 ```powershell
-codex plugin marketplace add https://github.com/baiye24/PathDrop.git --ref v2.2.1
+$release = Invoke-RestMethod 'https://api.github.com/repos/baiye24/PathDrop/releases/latest' -ErrorAction Stop
+$tag = $release.tag_name
+if (-not $tag -or $release.draft -or $release.prerelease) { throw 'No stable release found' }
+codex plugin marketplace add https://github.com/baiye24/PathDrop.git --ref "$tag"
+if ($LASTEXITCODE -ne 0) { throw 'Could not add the marketplace' }
 codex plugin add pathdrop@baiye24-pathdrop --json
 codex plugin list --marketplace baiye24-pathdrop --json
 ```
@@ -70,7 +71,7 @@ $cli = Join-Path (Get-AppxPackage -Name OpenAI.Codex).InstallLocation 'app\resou
 
 ### 方法二 · 下载 ZIP
 
-1. 在 [v2.2.1 发布页](https://github.com/baiye24/PathDrop/releases/tag/v2.2.1) 下载 `PathDrop-v2.2.1-windows-x64.zip` 和 `SHA256SUMS.txt`。用 `Get-FileHash .\PathDrop-v2.2.1-windows-x64.zip -Algorithm SHA256` 对照校验文件。
+1. 打开[最新正式版](https://github.com/baiye24/PathDrop/releases/latest)，在 Assets 中下载 Windows x64 插件 ZIP 和同一版本的校验文件。用 PowerShell 命令 `Get-FileHash -LiteralPath "下载的 ZIP 路径" -Algorithm SHA256` 对照校验值。不要选 GitHub 自动生成的 Source code 压缩包。
 2. 将 ZIP 解压到固定的个人目录。若只想使用拖放功能，核对程序后直接打开 `plugins\pathdrop\bin\PathDrop.exe`。
 3. 没有 Git 也能装成插件。在解压后含 `.agents` 的目录中运行下列命令，并保留该目录。两个安装方法任选其一。
 
@@ -98,9 +99,13 @@ PathDrop 是社区开发的 Windows 本地工具。Codex 插件负责启动，�
 
 ## 更新和卸载
 
-1. 再次打开程序，在控制面板取消登录自启，然后点「退出程序」。仅关闭面板不会退出。
-2. 如果安装了插件，用安装时的 CLI 执行以下命令。只使用独立程序的用户跳过此步。
-3. 如果曾使用登录自启，确认退出后可移除上文所列的独立副本。更新时从新版本打开程序并重新勾选，旧自启副本不会随插件升级。
+**更新**　可以直接再发一次[安装提示词](#ai-自动安装)。手动更新时，先对比[最新正式版](https://github.com/baiye24/PathDrop/releases/latest)和已装版本。若相同，只需确认正在运行的程序和登录自启副本也是该版本。若有新版，先下载并校验新版，保留旧版用于回退，再按以下步骤切换。
+
+1. 记下是否已启用登录自启。在旧版控制面板取消勾选后点「退出程序」。仅关闭面板不会退出。
+2. 若从本仓库安装过插件，确认市场来源后用下方命令移除旧插件和专用市场，再按[手动安装](#手动安装)重新安装。旧市场可能固定了上次的标签。不要移除其他来源的同名市场。独立程序用户只需打开已解压的新版程序。
+3. 核对插件版本及启用状态。旧自启副本不会随插件更新，原来启用了自启的用户应从新程序重新勾选，再核对实际运行版本。
+
+**卸载**　完成第 1 步后，插件用户执行以下命令。独立程序用户跳过命令。确认退出后可清理上文所列的独立自启副本及解压目录。
 
 ```powershell
 codex plugin remove pathdrop@baiye24-pathdrop
@@ -112,4 +117,4 @@ codex plugin marketplace remove baiye24-pathdrop
 - [插件清单](plugins/pathdrop/.codex-plugin/plugin.json) · [启动命令](plugins/pathdrop/hooks/hooks.json) · [拖放实现](src/PathDrop.cs) · [程序校验值](SHA256SUMS)
 - 预编译程序适用于 Windows x64，使用 .NET Framework 4.8 和 WPF。程序未做商业代码签名。校验值用于核对版本和下载完整性。
 - 在仓库根目录执行 `.\src\build.ps1`，生成 `src\PathDrop.exe`。构建脚本使用 Windows 自带的 .NET Framework 64 位 C# 编译器。仓库内已包含图标，生成图标的源码见 [Build-PathDropIcon.ps1](src/Build-PathDropIcon.ps1)。
-- 本仓库分发的 v2.2.1 程序 SHA-256 为 `BD743116EF304743DFE16C2454A88449A7DC3DF7FCFA2CE585CE0871D0D0396C`。本地重编译的文件可能因构建时间等因素产生不同的校验值。
+- 使用 `Get-FileHash -LiteralPath "程序路径" -Algorithm SHA256`，对照所安装发布标签下的 `SHA256SUMS` 或同版发布页的校验文件。自行编译的文件可能因构建时间等因素产生不同的校验值。
