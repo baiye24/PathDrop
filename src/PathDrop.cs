@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("PathDrop · 拖入路径")]
 [assembly: AssemblyProduct("PathDrop")]
 [assembly: AssemblyDescription("将本地拖放转换为只含文件名和路径的文字引用。")]
-[assembly: AssemblyVersion("2.3.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
 
 internal static class Win
 {
@@ -82,36 +82,40 @@ internal static class Win
         return IsWindowVisible(h) && !IsIconic(h) && IsWindowEnabled(h)
             && (DwmGetWindowAttribute(h,14,out cloaked,4)!=0 || cloaked==0);
     }
-    private static bool IsClientProcess(int id) {
+    internal enum Client { Other, Codex, Antigravity }
+    internal static Client ClientFor(int id) {
         // Query executable names only for actual Chromium windows. Avoid a full process
         // snapshot on every refresh, including when the desktop app isn't running.
         IntPtr process=OpenProcess(0x1000,false,id); // PROCESS_QUERY_LIMITED_INFORMATION
-        if(process==IntPtr.Zero) return false;
+        if(process==IntPtr.Zero) return Client.Other;
         try {
             var path=new StringBuilder(1024);
             int len=path.Capacity;
-            if(!QueryFullProcessImageName(process,0,path,ref len)) return false;
+            if(!QueryFullProcessImageName(process,0,path,ref len)) return Client.Other;
             string file=Path.GetFileName(path.ToString());
-            return String.Equals(file,"ChatGPT.exe",StringComparison.OrdinalIgnoreCase) ||
-                   String.Equals(file,"Codex.exe",StringComparison.OrdinalIgnoreCase);
+            if(String.Equals(file,"Antigravity.exe",StringComparison.OrdinalIgnoreCase)) return Client.Antigravity;
+            if(String.Equals(file,"ChatGPT.exe",StringComparison.OrdinalIgnoreCase) ||
+               String.Equals(file,"Codex.exe",StringComparison.OrdinalIgnoreCase)) return Client.Codex;
+            return Client.Other;
         } finally { CloseHandle(process); }
     }
-    internal static List<IntPtr> Clients() {
+    internal static List<IntPtr> Clients(Dictionary<IntPtr,Client> kinds=null) {
         var result = new List<IntPtr>();
-        var clients = new Dictionary<int,bool>();
+        var clients = new Dictionary<int,Client>();
         var cls = new StringBuilder(80);
         EnumWindows(delegate(IntPtr h, IntPtr unused) {
             if(!IsWindowVisible(h) || GetClassName(h,cls,80)==0) return true;
             if(!cls.ToString().StartsWith("Chrome_WidgetWin_",StringComparison.Ordinal)) return true;
             int id=Pid(h);
-            bool client;
-            if(!clients.TryGetValue(id,out client)) clients[id]=client=IsClientProcess(id);
-            if(!client) return true;
+            Client client;
+            if(!clients.TryGetValue(id,out client)) clients[id]=client=ClientFor(id);
+            if(client==Client.Other) return true;
             Box b;
             // Include minimized windows. Explorer can restore one partway through a drag,
             // even without a foreground change. Align keeps it hidden until restored.
             if(!IsIconic(h) && (!GetClientRect(h,out b) || b.R<250 || b.B<130 || !Available(h))) return true;
             result.Add(h);
+            if(kinds!=null) kinds[h]=client;
             return true;
         },IntPtr.Zero);
         return result;
@@ -254,6 +258,7 @@ internal static class RichDrop
 internal sealed class Surface : Window
 {
     internal readonly IntPtr Target;
+    internal readonly bool Antigravity;
     internal readonly IntPtr Handle;
     internal readonly int ProcessId;
     internal bool Hovering;
@@ -274,9 +279,10 @@ internal sealed class Surface : Window
         });
     }
     internal Rect[] Fields { get { return fields; } }
-    internal Surface(IntPtr target) {
+    internal Surface(IntPtr target,Win.Client client=Win.Client.Codex) {
         Target=target;
         ProcessId=Win.Pid(target);
+        Antigravity=client==Win.Client.Antigravity;
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.NoResize;
         AllowsTransparency=true;
@@ -308,7 +314,8 @@ internal sealed class Surface : Window
     private void Over(object sender,DragEventArgs e) {
         if(!Hovering) {
             try { fileDrag=Paths.Accepts(e.Data,e.AllowedEffects); } catch { fileDrag=false; }
-            if(fileDrag) LocateFields();
+            // Antigravity uses a named combo box. Verify it live at release time.
+            if(fileDrag && !Antigravity) LocateFields();
             Hovering=true;
             badge.Visibility=Visibility.Visible;
             label.Text=fileDrag ? "只传路径   ·   在输入框文字区松开" : "仅支持本地文件和文件夹";
@@ -364,7 +371,7 @@ internal sealed class Surface : Window
     internal void Disarm() { ClearHover(); if(IsVisible) Hide(); }
 }
 
-// Runs on an MTA worker, only after a real drop. Never reads text/value, a file, or the clipboard.
+// Runs on an MTA worker. Only checks control metadata, never draft values or the clipboard.
 internal static class Editor
 {
     internal static Rect[] Fields(IntPtr h) {
@@ -380,9 +387,16 @@ internal static class Editor
         } catch(Exception) { }
         return boxes.ToArray();
     }
-    private static bool TextBox(AutomationElement node,Point point,double scale) {
+    private static bool TextBox(AutomationElement node,Point point,double scale,bool antigravity=false) {
         var info=node.Current;
-        if(info.ControlType!=ControlType.Edit &&
+        if(antigravity) {
+            // Do not accept arbitrary combos (project/model selectors) or IDE text fields.
+            if(info.ControlType!=ControlType.ComboBox && info.ControlType!=ControlType.Edit) return false;
+            string label=info.Name;
+            if(label!="消息输入框" && label!="訊息輸入框" &&
+               !String.Equals(label,"Message input",StringComparison.OrdinalIgnoreCase) &&
+               !String.Equals(label,"Message input box",StringComparison.OrdinalIgnoreCase)) return false;
+        } else if(info.ControlType!=ControlType.Edit &&
            (info.ClassName==null || info.ClassName.IndexOf("ProseMirror",StringComparison.OrdinalIgnoreCase)<0)) return false;
         if(!info.IsEnabled || info.IsOffscreen || info.IsPassword || !info.IsKeyboardFocusable) return false;
         var box=info.BoundingRectangle;
@@ -396,10 +410,10 @@ internal static class Editor
         box.Inflate(10*scale,10*scale);
         return box.Contains(point);
     }
-    private static AutomationElement AtPoint(Win.Pt p,Win.Pt dropped,double scale) {
+    private static AutomationElement AtPoint(Win.Pt p,Win.Pt dropped,double scale,bool antigravity) {
         AutomationElement node=AutomationElement.FromPoint(p.AsPoint);
         for(int i=0;i<7 && node!=null;i++) {
-            if(TextBox(node,dropped.AsPoint,scale)) return node;
+            if(TextBox(node,dropped.AsPoint,scale,antigravity)) return node;
             if(node.Current.ControlType==ControlType.Window || node.Current.ControlType==ControlType.Document) break;
             node=TreeWalker.RawViewWalker.GetParent(node);
         }
@@ -418,7 +432,7 @@ internal static class Editor
         return Win.Down(1) || Win.Down(2) || Win.Down(0x11) || Win.Down(0x12) ||
                Win.Down(0x10) || Win.Down(0x5B) || Win.Down(0x5C);
     }
-    internal static string Insert(IntPtr h,int pid,Win.Pt at,Paths files,UIElement source,Func<bool> current=null) {
+    internal static string Insert(IntPtr h,int pid,Win.Pt at,Paths files,UIElement source,Func<bool> current=null,bool antigravity=false) {
         var time=Stopwatch.StartNew();
         Func<bool> valid=delegate { return (current==null || current()) && time.ElapsedMilliseconds<=3000; };
         const string lost="焦点或窗口已变化，未输入路径。";
@@ -434,14 +448,16 @@ internal static class Editor
             foreach(int dy in new int[]{0,0,-d,d}) {
                 Win.Pt p=new Win.Pt(at.X,at.Y+dy);
                 if(!valid() || !Matching(h,pid,p)) return lost;
-                edit=AtPoint(p,at,scale);
+                edit=AtPoint(p,at,scale,antigravity);
                 if(edit!=null) break;
                 if(dy==0) Thread.Sleep(80);
             }
             if(edit==null) return missed;
             if(!valid() || time.ElapsedMilliseconds>2500 || !Matching(h,pid,at) || Busy()) return lost;
             Rect bounds=edit.Current.BoundingRectangle;
-            bool accepted=source.Dispatcher.Invoke(new Func<bool>(delegate {
+            // Avoid Antigravity's attachment handler. Use text input only,
+            // and require the same focused composer immediately before sending.
+            bool accepted=!antigravity && source.Dispatcher.Invoke(new Func<bool>(delegate {
                 return valid() && RichDrop.TrySend(source,h,pid,at,bounds,files);
             }));
             if(accepted) return null;
@@ -462,6 +478,7 @@ internal static class Editor
                 for(int i=0;i<12 && !HasFocus(h,edit);i++) Thread.Sleep(20);
             }
             Win.Input[] keys=Win.TextEvents(files.Plain);
+            if(antigravity && (!TextBox(edit,at.AsPoint,scale,true) || !Matching(h,pid,at))) return lost;
             if(!HasFocus(h,edit) || Busy() || !valid() || Win.GetForegroundWindow()!=h || Win.Pid(h)!=pid) return lost;
             return Win.Send(keys) ? null : "Windows 未能完整输入路径，请检查输入框。";
         } catch(Exception) { return "无法确认输入框。已拦下拖放，未把文件交给客户端。"; }
@@ -752,17 +769,19 @@ internal sealed class PathDrop : Application
         if(controlEvent!=null) controlEvent.Dispose();
         base.OnExit(e);
     }
-    private Surface Prepare(IntPtr target) {
+    private Surface Prepare(IntPtr target,Win.Client client) {
         Surface surface;
         if(!windows.TryGetValue(target,out surface)) {
-            surface=new Surface(target);
+            surface=new Surface(target,client);
             surface.Received=OnFiles;
             windows.Add(target,surface);
         }
         return surface;
     }
+    private readonly Dictionary<IntPtr,Win.Client> kinds=new Dictionary<IntPtr,Win.Client>();
     private void RefreshClients() {
-        SyncClients(Win.Clients());
+        kinds.Clear();
+        SyncClients(Win.Clients(kinds));
     }
     private void SyncClients(List<IntPtr> actual) {
         foreach(IntPtr h in new List<IntPtr>(windows.Keys)) {
@@ -772,7 +791,11 @@ internal sealed class PathDrop : Application
                 old.Close();
             }
         }
-        foreach(IntPtr target in actual) if(Win.IsWindow(target)) Prepare(target);
+        foreach(IntPtr target in actual) if(Win.IsWindow(target)) {
+            Win.Client client;
+            kinds.TryGetValue(target,out client);
+            Prepare(target,client);
+        }
         // Never retain a mouse-down across loss of the last client. There may be
         // no more pointer events for that client, even if its replacement is open.
         if(windows.Count==0) Disarm();
@@ -882,7 +905,7 @@ internal sealed class PathDrop : Application
                 }
             }
             ThreadPool.QueueUserWorkItem(delegate {
-                string failure=Editor.Insert(target,pid,at,files,s,current);
+                string failure=Editor.Insert(target,pid,at,files,s,current,s.Antigravity);
                 Dispatcher.BeginInvoke(new Action(delegate {
                     if(!current()) return;
                     inserting=false;
