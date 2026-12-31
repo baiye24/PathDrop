@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("PathDrop · 拖入路径")]
 [assembly: AssemblyProduct("PathDrop")]
 [assembly: AssemblyDescription("将本地拖放转换为只含文件名和路径的文字引用。")]
-[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyVersion("2.4.1.0")]
 
 internal static class Win
 {
@@ -485,10 +485,12 @@ internal static class Editor
     }
 }
 
-// This setting belongs to the interactive user. Only an explicit checkbox click changes it.
+// Apply the default once per user. After that the Windows Run entry is authoritative.
 internal static class LoginStart
 {
     private const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string Settings=@"Software\PathDrop";
+    private const string Initialized="LoginStartInitialized";
     private const string Name="PathDrop";
     private static readonly string Exe=Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","PathDrop","PathDrop.exe");
@@ -499,7 +501,30 @@ internal static class LoginStart
                 return key!=null && String.Equals(key.GetValue(Name) as string,Command,StringComparison.OrdinalIgnoreCase);
         }
     }
+    internal static bool Initialize(bool upgrading) {
+        try {
+            using(var preferences=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Settings)) {
+                if(preferences.GetValue(Initialized)!=null) return true;
+                // Older releases had no preference flag. Preserve the current state on
+                // handoff and when we find evidence of a previous installation.
+                bool prior=upgrading || preferences.GetValue("LastCheckUtc")!=null ||
+                    preferences.GetValue("AutoUpdate")!=null || preferences.GetValue("ActiveRelease")!=null ||
+                    (File.Exists(Exe) && !String.Equals(Assembly.GetExecutingAssembly().Location,Exe,StringComparison.OrdinalIgnoreCase));
+                if(!prior && !Enabled) Apply(true);
+                preferences.SetValue(Initialized,1);
+                return true;
+            }
+        } catch(Exception) {
+            // An unavailable startup folder or a conflicting entry must not stop drag/drop.
+            return false;
+        }
+    }
     internal static void Set(bool start) {
+        using(var preferences=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Settings))
+            preferences.SetValue(Initialized,1);
+        Apply(start);
+    }
+    private static void Apply(bool start) {
         using(var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey)) {
             if(key.GetValue(Name)!=null && !Enabled)
                 throw new InvalidOperationException("已有其他同名启动项，未覆盖。");
@@ -510,7 +535,12 @@ internal static class LoginStart
                 Directory.CreateDirectory(Path.GetDirectoryName(Exe));
                 if(File.Exists(Exe) && FileVersionInfo.GetVersionInfo(Exe).ProductName!=Name)
                     throw new InvalidOperationException("安装位置已被其他程序占用。");
-                File.Copy(source,Exe,true);
+                string staged=Exe+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    File.Copy(source,staged,false);
+                    if(File.Exists(Exe)) File.Replace(staged,Exe,null);
+                    else File.Move(staged,Exe);
+                } finally { if(File.Exists(staged)) File.Delete(staged); }
             }
             key.SetValue(Name,Command,Microsoft.Win32.RegistryValueKind.String);
         }
@@ -531,6 +561,7 @@ internal sealed class PathDrop : Application
     private IntPtr source,foreground,lastFront;
     private long released,aligned,nextCheck;
     private bool quiet;
+    private bool loginSetupFailed;
     private string handoff;
     private bool closing;
     private readonly DispatcherTimer updater=new DispatcherTimer { Interval=TimeSpan.FromSeconds(30) };
@@ -584,8 +615,9 @@ internal sealed class PathDrop : Application
         timer.Start();
         updater.Tick+=delegate { CheckUpdate(false); };
         updater.Start();
-        if(!quiet) ShowControls();
         if(handoff!=null && !Release.Acknowledge(handoff)) { Shutdown(); return; }
+        loginSetupFailed=!LoginStart.Initialize(handoff!=null);
+        if(!quiet) ShowControls();
     }
     private void UpdateDisplay() {
         if(checkButton!=null) checkButton.IsEnabled=!checking && pending==null;
@@ -691,19 +723,25 @@ internal sealed class PathDrop : Application
             Text=enabled?"拖到输入框，看到蓝色「只传路径」再松手。":"暂停期间文件会交给原来的附件入口。",
             Margin=new Thickness(0,8,0,18),FontSize=14 });
         var login=new CheckBox { Content="随 Windows 登录启动",FontSize=14 };
+        var loginHint=new TextBlock { FontSize=12,Margin=new Thickness(19,4,0,20),Foreground=Brushes.DimGray };
+        const string loginInfo="仅当前用户，后台运行，无托盘图标。";
+        loginHint.Text=loginSetupFailed?"未能设置登录自启，请勾选重试。":loginInfo;
         try { login.IsChecked=LoginStart.Enabled; }
         catch(Exception) { login.IsEnabled=false; login.Content="无法读取登录启动设置"; }
         login.Click+=delegate {
             bool on=login.IsChecked==true;
-            try { LoginStart.Set(on); }
+            try {
+                LoginStart.Set(on);
+                loginSetupFailed=false;
+                loginHint.Text=loginInfo;
+            }
             catch(Exception ex) {
                 login.IsChecked=!on;
                 MessageBox.Show(controls,ex.Message,"无法更改登录启动设置",MessageBoxButton.OK,MessageBoxImage.Warning);
             }
         };
         panel.Children.Add(login);
-        panel.Children.Add(new TextBlock { Text="仅当前用户，后台运行，无托盘图标。",FontSize=12,
-            Margin=new Thickness(19,4,0,20),Foreground=Brushes.DimGray });
+        panel.Children.Add(loginHint);
         var auto=new CheckBox { Content="自动检查并安装 GitHub 正式版",IsChecked=Release.Automatic,FontSize=14 };
         auto.Click+=delegate {
             try {

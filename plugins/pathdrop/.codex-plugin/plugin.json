@@ -1,13 +1,13 @@
 {
   "name": "pathdrop",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "从 Windows 资源管理器将文件拖到 Codex 或 Antigravity 消息输入框，插入本地文件引用。仅传递文件名和路径，不传递文件内容。",
   "author": {"name": "baiye24"},
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "PathDrop · 本地文件引用",
     "shortDescription": "拖入文件，引用本地路径",
-    "longDescription": "在 Windows 输入框看到蓝色「只传路径」后松手。Codex 优先插入本地文件引用，Antigravity 插入带蓝色标记的完整路径文字。程序不占托盘，默认从 GitHub 自动检查并安装签名的正式版，可在控制面板关闭。登录自启单独设置。",
+    "longDescription": "在 Windows 输入框看到蓝色「只传路径」后松手。Codex 优先插入本地文件引用，Antigravity 插入带蓝色标记的完整路径文字。新装首次运行默认随当前用户登录启动，并自动检查和安装 GitHub 签名正式版。两项均可在控制面板关闭。后台运行，无托盘图标。",
     "developerName": "baiye24",
     "brandColor": "#1B5DC3",
     "category": "Productivity",
