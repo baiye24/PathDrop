@@ -17,7 +17,7 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("PathDrop · 拖入路径")]
 [assembly: AssemblyProduct("PathDrop")]
 [assembly: AssemblyDescription("将本地拖放转换为只含文件名和路径的文字引用。")]
-[assembly: AssemblyVersion("2.2.1.0")]
+[assembly: AssemblyVersion("2.3.0.0")]
 
 internal static class Win
 {
@@ -514,6 +514,16 @@ internal sealed class PathDrop : Application
     private IntPtr source,foreground,lastFront;
     private long released,aligned,nextCheck;
     private bool quiet;
+    private string handoff;
+    private bool closing;
+    private readonly DispatcherTimer updater=new DispatcherTimer { Interval=TimeSpan.FromSeconds(30) };
+    private bool checking, manualUpdate;
+    private int updateId;
+    private Release pending;
+    private TextBlock updateLabel;
+    private Button checkButton;
+    private string updateState;
+    private DateTime nextTry;
     private Window controls;
     private TextBlock status;
     private Window bubble;
@@ -524,8 +534,11 @@ internal sealed class PathDrop : Application
     [STAThread]
     public static void Main(string[] args) {
         bool fromPlugin=Array.IndexOf(args,"--session")>=0 || Array.IndexOf(args,"--login")>=0, first;
-        using(var mutex=new Mutex(true,@"Local\PathDrop.443CB8E0-9857-4572-9067-087560353E2B",out first)) {
-            if(!first) {
+        string token=Array.Find(args,delegate(string a) { return a.StartsWith("--handoff=",StringComparison.Ordinal); });
+        // Presence of a handle keeps the singleton alive across an in-place handoff.
+        using(var mutex=new Mutex(false,@"Local\PathDrop.443CB8E0-9857-4572-9067-087560353E2B",out first)) {
+            if(token!=null && first) return;
+            if(token==null && !first) {
                 if(!fromPlugin) {
                     EventWaitHandle handle;
                     if(EventWaitHandle.TryOpenExisting(Signal,out handle))
@@ -533,21 +546,118 @@ internal sealed class PathDrop : Application
                 }
                 return;
             }
-            new PathDrop {quiet=fromPlugin}.Run();
+            if(token==null) {
+                Release cached=Release.Active();
+                if(cached!=null && cached.Transfer(fromPlugin,false,false,delegate(Action resume) { resume(); return true; })) return;
+            }
+            new PathDrop { quiet=fromPlugin, handoff=token==null?null:token.Substring(10),
+                enabled=token==null || Array.IndexOf(args,"--paused")<0 }.Run();
             GC.KeepAlive(mutex);
         }
     }
     protected override void OnStartup(StartupEventArgs e) {
         base.OnStartup(e);
         ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        timer.Tick+=Watch;
+        RefreshClients();
         controlEvent=new EventWaitHandle(false,EventResetMode.AutoReset,Signal);
         wait=ThreadPool.RegisterWaitForSingleObject(controlEvent,delegate {
             Dispatcher.BeginInvoke(new Action(ShowControls));
         },null,Timeout.Infinite,false);
-        timer.Tick+=Watch;
-        RefreshClients();
         timer.Start();
+        updater.Tick+=delegate { CheckUpdate(false); };
+        updater.Start();
         if(!quiet) ShowControls();
+        if(handoff!=null && !Release.Acknowledge(handoff)) { Shutdown(); return; }
+    }
+    private void UpdateDisplay() {
+        if(checkButton!=null) checkButton.IsEnabled=!checking && pending==null;
+        if(updateLabel==null) return;
+        DateTime last=Release.LastCheck;
+        updateLabel.Text=updateState ?? (last==DateTime.MinValue ? "尚未检查" :
+            "上次检查 "+last.ToLocalTime().ToString("MM-dd HH:mm"));
+    }
+    private void CheckUpdate(bool manual) {
+        if(closing || checking) return;
+        if(pending!=null) { TrySwitch(); return; }
+        if(!manual) {
+            DateTime now=DateTime.UtcNow, last=Release.LastCheck;
+            if(!Release.Automatic || nextTry>now || (last<=now && now-last<TimeSpan.FromDays(1))) return;
+        }
+        checking=true;
+        manualUpdate=manual;
+        int request=++updateId;
+        updateState="正在检查 GitHub 正式版…";
+        UpdateDisplay();
+        ThreadPool.QueueUserWorkItem(delegate {
+            Release found=null;
+            string result;
+            bool upToDate=false;
+            try {
+                var latest=Release.Latest();
+                if(latest.Version>Release.Current) {
+                    latest.Stage();
+                    found=latest;
+                    result="已验证 "+latest.Version+"，空闲时切换";
+                } else {
+                    upToDate=true;
+                    result="当前已是最新版本";
+                }
+            } catch(System.Security.Cryptography.CryptographicException) {
+                result="签名不匹配，保留当前版本";
+            } catch(InvalidDataException) {
+                result="更新校验失败，保留当前版本";
+            } catch(Exception) {
+                result="未能获取更新，稍后重试";
+            }
+            Dispatcher.BeginInvoke(new Action(delegate {
+                if(closing || request!=updateId) return;
+                checking=false;
+                pending=found;
+                updateState=result;
+                nextTry=DateTime.UtcNow.AddHours(4);
+                if(upToDate) {
+                    try { Release.MarkChecked(); } catch { nextTry=DateTime.UtcNow.AddDays(1); }
+                }
+                UpdateDisplay();
+                TrySwitch();
+            }));
+        });
+    }
+    private bool CanSwitch() {
+        return !closing && !pressed && !armed && !inserting && !Win.Down(1) && !Win.Down(2)
+            && (controls==null || manualUpdate);
+    }
+    private void TrySwitch() {
+        if(pending==null || checking || !CanSwitch()) return;
+        int request=updateId;
+        bool paused=!enabled, hidden=controls==null;
+        Release target=pending;
+        checking=true;
+        UpdateDisplay();
+        ThreadPool.QueueUserWorkItem(delegate {
+            bool deferred=false;
+            bool done=target.Transfer(hidden,paused,true,delegate(Action resume) {
+                return Dispatcher.Invoke(new Func<bool>(delegate {
+                    if(closing || request!=updateId) return false;
+                    if(!CanSwitch() || paused==enabled || hidden!=(controls==null)) {
+                        deferred=true;
+                        return false;
+                    }
+                    resume();
+                    try { Release.MarkChecked(); } catch { }
+                    closing=true;
+                    Shutdown();
+                    return true;
+                }));
+            });
+            if(!done && !Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(delegate {
+                if(closing || request!=updateId) return;
+                checking=false;
+                if(!deferred) { pending=null; updateState="新版未启动，继续运行当前版本"; }
+                UpdateDisplay();
+            }));
+        });
     }
     private void UpdateStatus() {
         if(status!=null) status.Text=!enabled ? "已暂停接收" :
@@ -577,14 +687,36 @@ internal sealed class PathDrop : Application
         panel.Children.Add(login);
         panel.Children.Add(new TextBlock { Text="仅当前用户，后台运行，无托盘图标。",FontSize=12,
             Margin=new Thickness(19,4,0,20),Foreground=Brushes.DimGray });
+        var auto=new CheckBox { Content="自动检查并安装 GitHub 正式版",IsChecked=Release.Automatic,FontSize=14 };
+        auto.Click+=delegate {
+            try {
+                Release.Automatic=auto.IsChecked==true;
+                if(!Release.Automatic && !manualUpdate) {
+                    updateId++; pending=null; checking=false; updateState="已关闭自动更新";
+                } else if(Release.Automatic && !checking) {
+                    updateState=null;
+                }
+                UpdateDisplay();
+            } catch { auto.IsChecked=Release.Automatic; Notice("无法保存自动更新设置。"); }
+        };
+        panel.Children.Add(auto);
+        var updates=new DockPanel {Margin=new Thickness(0,9,0,17)};
+        checkButton=new Button {Content="立即检查", Width=82,Height=28};
+        checkButton.Click+=delegate { CheckUpdate(true); };
+        DockPanel.SetDock(checkButton,Dock.Right);
+        updateLabel=new TextBlock {Foreground=Brushes.DimGray,FontSize=12,Margin=new Thickness(0,0,10,0),
+            VerticalAlignment=VerticalAlignment.Center};
+        updates.Children.Add(checkButton); updates.Children.Add(updateLabel);
+        panel.Children.Add(updates);
+        UpdateDisplay();
         var row=new StackPanel {Orientation=Orientation.Horizontal};
         var toggle=new Button { Content=enabled?"暂停接收":"恢复接收", Width=126, Height=34 };
         var stop=new Button { Content="退出程序", Width=110, Height=34, Margin=new Thickness(12,0,0,0) };
         row.Children.Add(toggle); row.Children.Add(stop); panel.Children.Add(row);
-        controls=new Window { Title="PathDrop  ·  本地文件引用", FontFamily=new FontFamily("Microsoft YaHei UI"),
+        controls=new Window { Title="PathDrop "+Release.Current+"  ·  本地文件引用", FontFamily=new FontFamily("Microsoft YaHei UI"),
             SizeToContent=SizeToContent.WidthAndHeight, MinWidth=350, ShowInTaskbar=true, ResizeMode=ResizeMode.NoResize,
             WindowStartupLocation=WindowStartupLocation.CenterScreen, Content=panel };
-        controls.Closed+=delegate { controls=null; status=null; };
+        controls.Closed+=delegate { controls=null; status=null; updateLabel=null; checkButton=null; };
         toggle.Click+=delegate { enabled=!enabled; CancelInsert(); Disarm(); controls.Close(); };
         stop.Click+=delegate { Shutdown(); };
         controls.Show(); controls.Activate();
@@ -612,6 +744,8 @@ internal sealed class PathDrop : Application
         close.Start();
     }
     protected override void OnExit(ExitEventArgs e) {
+        closing=true;
+        updater.Stop();
         CancelInsert();
         timer.Stop();
         if(wait!=null) wait.Unregister(null);

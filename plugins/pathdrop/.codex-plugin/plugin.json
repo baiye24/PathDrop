@@ -1,13 +1,13 @@
 {
   "name": "pathdrop",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "从 Windows 资源管理器将文件拖到 Codex 输入区，优先插入本地文件引用。仅传递文件名和路径，不传递文件内容。",
   "author": {"name": "baiye24"},
   "hooks": "./hooks/hooks.json",
   "interface": {
     "displayName": "PathDrop · 本地文件引用",
     "shortDescription": "拖入文件，引用本地路径",
-    "longDescription": "会话启动时打开无托盘的 Windows 拖放程序。客户端重开或窗口重建时自动恢复接收。看到蓝色「只传路径」提示后，在输入框松手。优先使用文件名标签，不支持富文本时显示带蓝色标记的本地路径链接。",
+    "longDescription": "在 Windows 输入框看到蓝色「只传路径」后松手，插入本地文件引用。程序不占托盘，默认从 GitHub 自动检查并安装签名的正式版，可在控制面板关闭。登录自启单独设置。",
     "developerName": "baiye24",
     "brandColor": "#1B5DC3",
     "category": "Productivity",

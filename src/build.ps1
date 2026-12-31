@@ -6,7 +6,7 @@ $references = 'WindowsBase','PresentationCore','PresentationFramework','UIAutoma
 $out = Join-Path $Destination 'PathDrop.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    & (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 /win32manifest:PathDrop.manifest /win32icon:PathDrop.ico /r:System.Xaml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll @references "/out:$out" PathDrop.cs
+    & (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 /win32manifest:PathDrop.manifest /win32icon:PathDrop.ico /resource:UpdateKey.xml,PathDrop.UpdateKey.xml /r:System.Xaml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll @references "/out:$out" PathDrop.cs Updates.cs
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     Get-Item -LiteralPath $out
 } finally {
