@@ -1,0 +1,6 @@
+/src/PathDrop.exe
+*.pdb
+*.user
+.vs/
+Thumbs.db
+Desktop.ini

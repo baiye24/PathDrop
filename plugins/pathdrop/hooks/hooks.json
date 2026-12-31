@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command \"Start-Process -WindowStyle Hidden -FilePath (Join-Path ([Environment]::GetEnvironmentVariable('PLUGIN_ROOT')) 'bin\\PathDrop.exe') -ArgumentList '--session'\"",
+            "timeout": 8,
+            "statusMessage": "启动 PathDrop 本地文件引用"
+          }
+        ]
+      }
+    ]
+  }
+}

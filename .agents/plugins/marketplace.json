@@ -1,0 +1,12 @@
+{
+  "name": "baiye24-pathdrop",
+  "interface": {"displayName": "PathDrop · Windows"},
+  "plugins": [
+    {
+      "name": "pathdrop",
+      "source": {"source": "local", "path": "./plugins/pathdrop"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    }
+  ]
+}
